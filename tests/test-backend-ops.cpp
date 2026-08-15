@@ -3106,6 +3106,41 @@ struct test_cont : public test_case {
     }
 };
 
+// GGML_OP_CONT of an arbitrary permutation.
+// test_cont above only exercises ggml_transpose (a 0<->1 swap), which the Vulkan
+// backend routes to its tiled shared-memory transpose shader. A 0<->2 swap --
+// e.g. ggml_cont(ggml_permute(x, 2, 1, 0, 3)), which DeepSeek-V4's lightning
+// indexer performs on a [n_kv, n_tokens, n_head] tensor -- takes a different
+// path entirely and was previously uncovered.
+struct test_cont_permute : public test_case {
+    const ggml_type type;
+    const std::array<int64_t, 4> ne;
+    const std::array<int, 4> perm;
+
+    std::string vars() override {
+        return VARS_TO_STR3(type, ne, perm);
+    }
+
+    test_cont_permute(ggml_type type = GGML_TYPE_F32,
+            std::array<int64_t, 4> ne = {10, 10, 10, 1},
+            std::array<int, 4> perm = {2, 1, 0, 3})
+        : type(type), ne(ne), perm(perm) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * src = ggml_new_tensor(ctx, type, 4, ne.data());
+        ggml_set_param(src);
+        ggml_set_name(src, "src");
+
+        ggml_tensor * permuted = ggml_permute(ctx, src, perm[0], perm[1], perm[2], perm[3]);
+        ggml_set_name(permuted, "src_permuted");
+
+        ggml_tensor * out = ggml_cont(ctx, permuted);
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+};
+
 // GGML_OP_ADD
 // GGML_OP_SUB
 // GGML_OP_MUL
@@ -8330,6 +8365,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_dsv4_hc_comb(17, 4));
     test_cases.emplace_back(new test_dsv4_hc_comb(257, 8));
     test_cases.emplace_back(new test_dsv4_hc_comb(17, 20));
+    // production n_iter (DeepSeek-V4 uses 20) across batch sizes that cross
+    // subgroup and workgroup boundaries; 1 = single-token decode
+    for (int64_t n_tokens : {1, 256, 336, 512, 513, 1024, 2048}) {
+        test_cases.emplace_back(new test_dsv4_hc_comb(n_tokens, 20));
+    }
 
     test_cases.emplace_back(new test_dsv4_hc_pre(1, 1));
     test_cases.emplace_back(new test_dsv4_hc_pre(31, 17));
